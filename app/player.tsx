@@ -1,46 +1,104 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { StyleSheet, Text, View, Image, Pressable, Dimensions, ScrollView, ActivityIndicator, PermissionsAndroid, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ChevronDown, Play, Pause, SkipForward, SkipBack, Shuffle, Repeat, ListMusic, Heart, Languages, Download, Video, Music as MusicIcon } from 'lucide-react-native';
+import { ChevronDown, Play, Pause, SkipForward, SkipBack, Shuffle, Repeat, ListMusic, Heart, Languages, Download, Video, Music as MusicIcon, AlertCircle, RefreshCw, Info, CheckCircle2 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import Slider from '@react-native-community/slider';
-import Animated, { useAnimatedStyle, withSpring, withRepeat, withTiming, useSharedValue, interpolate, Extrapolate } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, withSpring, withRepeat, withTiming, useSharedValue, interpolate, Extrapolate, withSequence } from 'react-native-reanimated';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { Colors } from '@/constants/Colors';
 import { LinearGradient } from 'expo-linear-gradient';
 import { VideoPlayer } from '@/components/VideoPlayer';
+import { GlassView } from '@/components/GlassView';
 import axios from 'axios';
+import { API_BASE_URL } from '@/constants/Config';
 
 const { width, height } = Dimensions.get('window');
-const API_BASE_URL = 'http://192.168.1.109:5000/api';
+
+const SourceBadge = ({ source, quality, isPreview }: { source?: string, quality?: string, isPreview?: boolean }) => {
+  if (!source) return null;
+  
+  const getSourceColor = () => {
+    switch(source.toLowerCase()) {
+      case 'jamendo': return '#FF3366';
+      case 'archive': return '#00A8FF';
+      case 'spotify': return '#1DB954';
+      case 'spotify_preview': return '#1DB954';
+      default: return Colors.dark.tint;
+    }
+  };
+
+  return (
+    <View style={styles.badgeContainer}>
+      <GlassView intensity={20} borderRadius={8} style={styles.badge}>
+        <Text style={[styles.badgeText, { color: getSourceColor() }]}>
+          {source.toUpperCase()}
+        </Text>
+      </GlassView>
+      <GlassView intensity={20} borderRadius={8} style={styles.badge}>
+        <Text style={styles.badgeText}>
+          {isPreview ? 'PREVIEW' : quality?.toUpperCase() || 'HQ'}
+        </Text>
+      </GlassView>
+    </View>
+  );
+};
 
 export default function PlayerScreen() {
   const router = useRouter();
-  const { currentTrack, isPlaying, playPause, nextTrack, previousTrack, position, duration, seek, downloadCurrentTrack } = usePlayerStore();
+  const { 
+    currentTrack, 
+    isPlaying, 
+    playbackStatus, 
+    sourceMetadata, 
+    playPause, 
+    nextTrack, 
+    previousTrack, 
+    position, 
+    duration, 
+    seek, 
+    setCurrentTrack,
+    downloadCurrentTrack,
+    error 
+  } = usePlayerStore();
+  
   const [showLyrics, setShowLyrics] = useState(false);
   const [isVideoMode, setIsVideoMode] = useState(false);
   const [lyrics, setLyrics] = useState(null);
   const [loadingLyrics, setLoadingLyrics] = useState(false);
 
+  const isLoading = playbackStatus === 'loading' || playbackStatus === 'retrying';
+  const isUnavailable = playbackStatus === 'unavailable';
+  const isError = playbackStatus === 'error';
+
   useEffect(() => {
-    // Pause audio player if we switch to video mode
     if (isVideoMode && isPlaying) {
       playPause();
     }
   }, [isVideoMode]);
 
   const albumArtScale = useSharedValue(1);
+  const opacity = useSharedValue(1);
 
   useEffect(() => {
-    if (isPlaying) {
+    if (isPlaying && playbackStatus === 'playing') {
       albumArtScale.value = withRepeat(withTiming(1.05, { duration: 1000 }), -1, true);
     } else {
       albumArtScale.value = withSpring(1);
     }
-  }, [isPlaying]);
+  }, [isPlaying, playbackStatus]);
+
+  useEffect(() => {
+    if (isLoading) {
+      opacity.value = withRepeat(withTiming(0.6, { duration: 800 }), -1, true);
+    } else {
+      opacity.value = withTiming(1);
+    }
+  }, [isLoading]);
 
   const animatedArtStyle = useAnimatedStyle(() => ({
     transform: [{ scale: albumArtScale.value }],
+    opacity: opacity.value,
   }));
 
   useEffect(() => {
@@ -63,39 +121,16 @@ export default function PlayerScreen() {
     }
   };
 
-  const requestStoragePermission = async () => {
-    if (Platform.OS !== 'android') return true;
-    
-    try {
-      const granted = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE,
-        {
-          title: 'Storage Permission',
-          message: 'WaveTune needs access to your storage to download songs.',
-          buttonNeutral: 'Ask Me Later',
-          buttonNegative: 'Cancel',
-          buttonPositive: 'OK',
-        }
-      );
-      return granted === PermissionsAndroid.RESULTS.GRANTED;
-    } catch (err) {
-      console.warn(err);
-      return false;
-    }
-  };
-
-  const onDownload = async () => {
-    const hasPermission = await requestStoragePermission();
-    if (hasPermission) {
-      downloadCurrentTrack();
-    } else {
-      alert('Storage permission denied. Cannot download.');
+  const onRetry = () => {
+    if (currentTrack) {
+      setCurrentTrack(currentTrack, true);
     }
   };
 
   if (!currentTrack) return null;
 
   const formatTime = (millis: number) => {
+    if (!millis) return '0:00';
     const totalSeconds = millis / 1000;
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = Math.floor(totalSeconds % 60);
@@ -104,81 +139,121 @@ export default function PlayerScreen() {
 
   return (
     <View style={styles.container}>
+      {/* BACKGROUND BLUR EFFECT */}
       <Image 
-        source={{ uri: currentTrack.artwork }} 
-        style={[StyleSheet.absoluteFill, { opacity: 0.4 }]} 
-        blurRadius={50} 
+        source={{ uri: currentTrack?.artwork || 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=800&q=80' }} 
+        style={StyleSheet.absoluteFill}
+        blurRadius={Platform.OS === 'ios' ? 40 : 20}
       />
       <LinearGradient
-        colors={['rgba(0,0,0,0.3)', '#000000']}
+        colors={['rgba(0,0,0,0.4)', 'rgba(0,0,0,0.8)', '#000000']}
         style={StyleSheet.absoluteFill}
       />
-      
+
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.header}>
-          <Pressable onPress={() => router.back()} style={styles.iconButton}>
-            <ChevronDown size={28} color={Colors.dark.text} />
+          <Pressable onPress={() => router.back()} style={styles.headerButton}>
+            <ChevronDown size={28} color="#FFF" />
           </Pressable>
-          <View style={styles.modeToggle}>
-            <Pressable 
-              onPress={() => setIsVideoMode(false)}
-              style={[styles.modeButton, !isVideoMode && styles.activeModeButton]}
-            >
-              <MusicIcon size={18} color={!isVideoMode ? '#fff' : Colors.dark.muted} />
-              <Text style={[styles.modeText, !isVideoMode && styles.activeModeText]}>Song</Text>
-            </Pressable>
-            <Pressable 
-              onPress={() => setIsVideoMode(true)}
-              style={[styles.modeButton, isVideoMode && styles.activeModeButton]}
-            >
-              <Video size={18} color={isVideoMode ? '#fff' : Colors.dark.muted} />
-              <Text style={[styles.modeText, isVideoMode && styles.activeModeText]}>Video</Text>
-            </Pressable>
-          </View>
-          <Pressable onPress={() => setShowLyrics(!showLyrics)} style={[styles.iconButton, showLyrics && styles.activeIconButton]}>
-            <Languages size={24} color={showLyrics ? Colors.dark.tint : Colors.dark.text} />
+          <Text style={styles.headerTitle}>Now Playing</Text>
+          <Pressable style={styles.headerButton}>
+            <ListMusic size={24} color="#FFF" />
           </Pressable>
         </View>
 
-        <View style={styles.contentContainer}>
-          {isVideoMode ? (
-            <View style={styles.videoContainer}>
-              <VideoPlayer videoId={currentTrack.id} />
+        <ScrollView 
+          contentContainerStyle={styles.scrollContent} 
+          showsVerticalScrollIndicator={false}
+          style={{ flex: 1 }}
+        >
+          {/* SOURCE BADGE */}
+          <SourceBadge 
+            source={sourceMetadata?.source || currentTrack?.sourceMetadata?.source} 
+            quality={sourceMetadata?.quality || currentTrack?.sourceMetadata?.quality} 
+            isPreview={sourceMetadata?.isPreview || currentTrack?.sourceMetadata?.isPreview} 
+          />
+
+          <View style={styles.modeToggleContainer}>
+            <View style={styles.modeToggle}>
+              <Pressable 
+                onPress={() => setIsVideoMode(false)}
+                style={[styles.modeButton, !isVideoMode && styles.activeModeButton]}
+              >
+                <MusicIcon size={18} color={!isVideoMode ? '#fff' : Colors.dark.muted} />
+                <Text style={[styles.modeText, !isVideoMode && styles.activeModeText]}>Song</Text>
+              </Pressable>
+              <Pressable 
+                onPress={() => setIsVideoMode(true)}
+                style={[styles.modeButton, isVideoMode && styles.activeModeButton]}
+              >
+                <Video size={18} color={isVideoMode ? '#fff' : Colors.dark.muted} />
+                <Text style={[styles.modeText, isVideoMode && styles.activeModeText]}>Video</Text>
+              </Pressable>
             </View>
-          ) : !showLyrics ? (
-            <Animated.View style={[styles.artworkContainer, animatedArtStyle]}>
-              <Image source={{ uri: currentTrack.artwork }} style={styles.artwork} />
-            </Animated.View>
-          ) : (
-            <View style={styles.lyricsContainer}>
-              {loadingLyrics ? (
-                <ActivityIndicator size="large" color={Colors.dark.tint} />
-              ) : (
-                <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.lyricsScrollContent}>
-                  {lyrics?.lyrics?.lines?.map((line: any, index: number) => (
-                    <Text key={index} style={styles.lyricsLine}>{line.words}</Text>
-                  )) || <Text style={styles.lyricsLine}>No lyrics found</Text>}
-                </ScrollView>
-              )}
-            </View>
-          )}
-        </View>
+            <Pressable onPress={() => setShowLyrics(!showLyrics)} style={[styles.iconButton, showLyrics && styles.activeIconButton]}>
+              <Languages size={24} color={showLyrics ? Colors.dark.tint : Colors.dark.text} />
+            </Pressable>
+          </View>
+
+          <View style={styles.contentContainer}>
+            {isVideoMode ? (
+              <View style={styles.videoContainer}>
+                <VideoPlayer videoId={currentTrack?.id} />
+              </View>
+            ) : !showLyrics ? (
+              <Animated.View style={[styles.artworkContainer, animatedArtStyle]}>
+                <Image 
+                  source={{ uri: currentTrack?.artwork || 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=800&q=80' }} 
+                  style={styles.artwork} 
+                />
+                {isLoading && (
+                  <View style={styles.loaderOverlay}>
+                    <ActivityIndicator size="large" color="#fff" />
+                  </View>
+                )}
+              </Animated.View>
+            ) : (
+              <View style={styles.lyricsContainer}>
+                {loadingLyrics ? (
+                  <ActivityIndicator size="large" color={Colors.dark.tint} />
+                ) : (
+                  <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.lyricsScrollContent}>
+                    {lyrics?.lyrics?.lines?.map((line: any, index: number) => (
+                      <Text key={index} style={styles.lyricsLine}>{line.words}</Text>
+                    )) || <Text style={styles.lyricsLine}>No lyrics found</Text>}
+                  </ScrollView>
+                )}
+              </View>
+            )}
+          </View>
+        </ScrollView>
 
         <View style={styles.trackInfo}>
           <View style={styles.titleRow}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.title} numberOfLines={1}>{currentTrack.title}</Text>
-              <Text style={styles.artist} numberOfLines={1}>{currentTrack.artist}</Text>
+              <Text style={styles.title} numberOfLines={1}>{currentTrack?.title || 'Unknown Track'}</Text>
+              <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Unknown Artist'}</Text>
             </View>
             <View style={styles.actions}>
-              <Pressable onPress={onDownload} style={styles.actionButton}>
-                <Download size={26} color={Colors.dark.text} />
+              <Pressable onPress={downloadCurrentTrack} style={styles.actionButton} disabled={isUnavailable}>
+                <Download size={26} color={isUnavailable ? Colors.dark.muted : Colors.dark.text} />
               </Pressable>
               <Pressable style={styles.actionButton}>
                 <Heart size={28} color={Colors.dark.text} />
               </Pressable>
             </View>
           </View>
+
+          {isUnavailable && (
+            <GlassView intensity={20} style={styles.unavailableBox}>
+              <AlertCircle size={20} color="#FF3366" />
+              <Text style={styles.unavailableText}>{error || 'Unavailable on legal sources'}</Text>
+              <Pressable onPress={() => setCurrentTrack(currentTrack, true)} style={styles.retryButton}>
+                <RefreshCw size={16} color="#fff" />
+                <Text style={styles.retryText}>Retry</Text>
+              </Pressable>
+            </GlassView>
+          )}
         </View>
 
         <View style={styles.sliderContainer}>
@@ -188,9 +263,10 @@ export default function PlayerScreen() {
             maximumValue={duration || 100}
             value={position}
             onSlidingComplete={seek}
-            minimumTrackTintColor={Colors.dark.tint}
+            disabled={isUnavailable || isLoading}
+            minimumTrackTintColor={isUnavailable ? Colors.dark.muted : Colors.dark.tint}
             maximumTrackTintColor="rgba(255,255,255,0.2)"
-            thumbTintColor="#fff"
+            thumbTintColor={isUnavailable ? 'transparent' : '#fff'}
           />
           <View style={styles.timeRow}>
             <Text style={styles.timeText}>{formatTime(position)}</Text>
@@ -199,26 +275,39 @@ export default function PlayerScreen() {
         </View>
 
         <View style={styles.controls}>
-          <Pressable>
-            <Shuffle size={24} color={Colors.dark.muted} />
+          <Pressable disabled={isUnavailable}>
+            <Shuffle size={24} color={isUnavailable ? Colors.dark.muted : Colors.dark.muted} />
           </Pressable>
-          <Pressable onPress={previousTrack}>
+          <Pressable onPress={previousTrack} disabled={isLoading}>
             <SkipBack size={36} color={Colors.dark.text} fill={Colors.dark.text} />
           </Pressable>
-          <Pressable onPress={playPause} style={styles.playButton}>
-            {isPlaying ? (
+          <Pressable 
+            onPress={playPause} 
+            style={[styles.playButton, isUnavailable && styles.disabledPlayButton]}
+            disabled={isUnavailable || isLoading}
+          >
+            {isLoading ? (
+              <ActivityIndicator color="white" />
+            ) : isPlaying ? (
               <Pause size={42} color="white" fill="white" />
             ) : (
               <Play size={42} color="white" fill="white" style={{ marginLeft: 4 }} />
             )}
           </Pressable>
-          <Pressable onPress={nextTrack}>
+          <Pressable onPress={nextTrack} disabled={isLoading}>
             <SkipForward size={36} color={Colors.dark.text} fill={Colors.dark.text} />
           </Pressable>
-          <Pressable>
-            <Repeat size={24} color={Colors.dark.muted} />
+          <Pressable disabled={isUnavailable}>
+            <Repeat size={24} color={isUnavailable ? Colors.dark.muted : Colors.dark.muted} />
           </Pressable>
         </View>
+
+        {sourceMetadata?.message && (
+          <View style={styles.footerInfo}>
+            <Info size={14} color={Colors.dark.muted} />
+            <Text style={styles.footerText}>{sourceMetadata.message}</Text>
+          </View>
+        )}
       </SafeAreaView>
     </View>
   );
@@ -232,12 +321,22 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
   },
+  scrollContent: {
+    paddingBottom: 40,
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 20,
     height: 60,
+  },
+  modeToggleContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 15,
+    marginVertical: 15,
   },
   modeToggle: {
     flexDirection: 'row',
@@ -292,6 +391,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.1)',
   },
+  loaderOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.3)',
+    borderRadius: 30,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   videoContainer: {
     width: '100%',
     aspectRatio: 16/9,
@@ -320,7 +426,21 @@ const styles = StyleSheet.create({
   },
   trackInfo: {
     paddingHorizontal: 30,
-    marginTop: 30,
+    marginTop: 20,
+  },
+  badgeContainer: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  badge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  badgeText: {
+    fontSize: 10,
+    fontWeight: 'bold',
+    color: '#fff',
   },
   titleRow: {
     flexDirection: 'row',
@@ -347,9 +467,37 @@ const styles = StyleSheet.create({
   actionButton: {
     padding: 4,
   },
+  unavailableBox: {
+    marginTop: 20,
+    padding: 15,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 15,
+  },
+  unavailableText: {
+    color: '#fff',
+    fontSize: 13,
+    flex: 1,
+    fontWeight: '500',
+  },
+  retryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Colors.dark.tint,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+    gap: 6,
+  },
+  retryText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
   sliderContainer: {
     paddingHorizontal: 20,
-    marginTop: 30,
+    marginTop: 20,
   },
   slider: {
     width: '100%',
@@ -371,8 +519,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 35,
-    marginTop: 30,
-    marginBottom: 40,
+    marginTop: 20,
+    marginBottom: 20,
   },
   playButton: {
     width: 85,
@@ -386,5 +534,22 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.4,
     shadowRadius: 15,
     elevation: 10,
+  },
+  disabledPlayButton: {
+    backgroundColor: '#333',
+    shadowOpacity: 0,
+    elevation: 0,
+  },
+  footerInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginBottom: 20,
+  },
+  footerText: {
+    color: Colors.dark.muted,
+    fontSize: 12,
+    fontWeight: '500',
   },
 });

@@ -7,8 +7,7 @@ import { MusicCard } from '@/components/MusicCard';
 import { GlassView } from '@/components/GlassView';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import axios from 'axios';
-
-const API_BASE_URL = 'http://192.168.1.109:5000/api';
+import { API_BASE_URL } from '@/constants/Config';
 
 export default function HomeScreen() {
   const [trending, setTrending] = useState([]);
@@ -48,41 +47,41 @@ export default function HomeScreen() {
           {loading ? (
             <ActivityIndicator size="large" color={Colors.dark.tint} style={{ marginTop: 20 }} />
           ) : (
-            <FlatList
-              data={trending}
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              keyExtractor={(item) => item.id}
-              renderItem={({ item }) => (
+            <ScrollView 
+              horizontal 
+              showsHorizontalScrollIndicator={false} 
+              contentContainerStyle={styles.listContent}
+            >
+              {trending.map((item, index) => (
                 <MusicCard
+                  key={item.id || `trending-${index}`}
                   title={item.title}
                   artist={item.artist}
                   artwork={item.artwork}
                   onPress={() => onPlaySong(item, trending)}
                 />
-              )}
-              contentContainerStyle={styles.listContent}
-            />
+              ))}
+            </ScrollView>
           )}
         </View>
 
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Discover New</Text>
-          <FlatList
-            data={trending.slice().reverse()}
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyExtractor={(item) => item.id}
-            renderItem={({ item }) => (
+          <ScrollView 
+            horizontal 
+            showsHorizontalScrollIndicator={false} 
+            contentContainerStyle={styles.listContent}
+          >
+            {trending.slice().reverse().map((item, index) => (
               <MusicCard
+                key={item.id || `discover-${index}`}
                 title={item.title}
                 artist={item.artist}
                 artwork={item.artwork}
                 onPress={() => onPlaySong(item, trending)}
               />
-            )}
-            contentContainerStyle={styles.listContent}
-          />
+            ))}
+          </ScrollView>
         </View>
 
         <View style={styles.section}>

@@ -4,8 +4,8 @@ import { Audio } from 'expo-av';
 import { DownloadManager } from '@/utils/DownloadManager';
 
 import Constants, { ExecutionEnvironment } from 'expo-constants';
+import { API_BASE_URL } from '@/constants/Config';
 
-const API_BASE_URL = 'http://192.168.1.109:5000/api';
 const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
 
 // Global expo-av instance
@@ -22,6 +22,15 @@ const getTrackPlayer = () => {
   }
 };
 
+type PlaybackStatus = 'idle' | 'loading' | 'buffering' | 'playing' | 'paused' | 'unavailable' | 'retrying' | 'error';
+
+interface SourceMetadata {
+  source: string;
+  quality: string;
+  isPreview: boolean;
+  message?: string;
+}
+
 interface Track {
   id: string;
   title: string;
@@ -29,17 +38,21 @@ interface Track {
   artwork: string;
   url?: string;
   duration?: number;
+  sourceMetadata?: SourceMetadata;
 }
 
 interface PlayerState {
   currentTrack: Track | null;
   isPlaying: boolean;
+  playbackStatus: PlaybackStatus;
   position: number;
   duration: number;
   queue: Track[];
+  sourceMetadata: SourceMetadata | null;
+  error: string | null;
   
   initPlayer: () => Promise<void>;
-  setCurrentTrack: (track: Track) => Promise<void>;
+  setCurrentTrack: (track: Track, isRetry?: boolean) => Promise<void>;
   playPause: () => Promise<void>;
   nextTrack: () => Promise<void>;
   previousTrack: () => Promise<void>;
@@ -51,19 +64,26 @@ interface PlayerState {
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   currentTrack: null,
   isPlaying: false,
+  playbackStatus: 'idle',
   position: 0,
   duration: 0,
   queue: [],
+  sourceMetadata: null,
+  error: null,
 
+  isInitialized: false,
+  
   initPlayer: async () => {
+    if (get().isInitialized) return;
+    
     const TrackPlayer = getTrackPlayer();
     if (!TrackPlayer) {
-      console.log('TrackPlayer fallback: Initializing expo-av instead');
       await Audio.setAudioModeAsync({
         playsInSilentModeIOS: true,
         staysActiveInBackground: true,
         shouldDuckAndroid: true,
       });
+      set({ isInitialized: true });
       return;
     }
 
@@ -86,29 +106,65 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           TrackPlayer.Capability?.SkipToNext || 2
         ],
       });
+      set({ isInitialized: true });
     } catch (e) {
       console.log('TrackPlayer init failed:', e.message);
     }
   },
 
-  setCurrentTrack: async (track) => {
+  setCurrentTrack: async (track, isRetry = false) => {
     const TrackPlayer = getTrackPlayer();
     try {
-      set({ currentTrack: track, isPlaying: true, position: 0 });
-      
-      // Fetch real stream URL from backend
-      const response = await axios.get(`${API_BASE_URL}/stream/${track.id}`);
-      const streamUrl = response.data.url;
-
-      if (!streamUrl) {
-        throw new Error('Backend failed to provide a valid stream URL');
+      // FRONTEND SAFETY: Validate metadata
+      if (!track.title || !track.artist || track.title === 'undefined' || track.artist === 'undefined') {
+        set({ 
+          playbackStatus: 'error', 
+          error: 'Invalid track metadata. Cannot play.' 
+        });
+        return;
       }
 
+      set({ 
+        currentTrack: track, 
+        playbackStatus: isRetry ? 'retrying' : 'loading', 
+        isPlaying: false, 
+        position: 0,
+        error: null,
+        sourceMetadata: null
+      });
+      
+      // SAFE QUERY CONSTRUCTION
+      const streamQuery = [track.title, track.artist]
+        .filter(Boolean)
+        .map(s => String(s).trim())
+        .filter(s => s !== 'undefined' && s !== 'null')
+        .join(' ');
+
+      const query = encodeURIComponent(streamQuery);
+      const response = await axios.get(`${API_BASE_URL}/stream/${track.id}?query=${query}`);
+      const data = response.data;
+
+      if (!data.playable) {
+        set({ 
+          playbackStatus: 'unavailable', 
+          error: data.message || 'Track unavailable',
+          sourceMetadata: null
+        });
+        return;
+      }
+
+      const streamUrl = data.url;
+      const metadata = {
+        source: data.source,
+        quality: data.quality,
+        isPreview: data.isPreview,
+        message: data.message
+      };
+
+      set({ sourceMetadata: metadata });
+
       if (!TrackPlayer) {
-        console.log('Playing via expo-av fallback');
-        if (expoAudioInstance) {
-          await expoAudioInstance.unloadAsync();
-        }
+        if (expoAudioInstance) await expoAudioInstance.unloadAsync();
         
         const { sound } = await Audio.Sound.createAsync(
           { uri: streamUrl },
@@ -118,7 +174,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
               set({ 
                 position: status.positionMillis, 
                 duration: status.durationMillis || track.duration,
-                isPlaying: status.isPlaying
+                isPlaying: status.isPlaying,
+                playbackStatus: status.isBuffering ? 'buffering' : (status.isPlaying ? 'playing' : 'paused')
               });
             }
           }
@@ -134,15 +191,24 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         title: track.title,
         artist: track.artist,
         artwork: track.artwork,
-        duration: track.duration / 1000,
+        duration: track.duration ? track.duration / 1000 : undefined,
       });
       await TrackPlayer.default.play();
+      set({ playbackStatus: 'playing', isPlaying: true });
     } catch (error) {
-      console.error('Error setting track:', error);
+      if (axios.isAxiosError(error)) {
+        const msg = error.response?.data?.message || 'Playback temporarily unavailable';
+        set({ playbackStatus: 'error', error: msg });
+      } else {
+        set({ playbackStatus: 'error', error: 'Failed to load stream. Please try again.' });
+      }
     }
   },
 
   playPause: async () => {
+    const { playbackStatus } = get();
+    if (playbackStatus === 'unavailable' || playbackStatus === 'loading') return;
+
     const TrackPlayer = getTrackPlayer();
     
     if (!TrackPlayer) {
@@ -150,10 +216,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         const status = await expoAudioInstance.getStatusAsync();
         if (status.isPlaying) {
           await expoAudioInstance.pauseAsync();
-          set({ isPlaying: false });
+          set({ isPlaying: false, playbackStatus: 'paused' });
         } else {
           await expoAudioInstance.playAsync();
-          set({ isPlaying: true });
+          set({ isPlaying: true, playbackStatus: 'playing' });
         }
       }
       return;
@@ -162,10 +228,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const state = await TrackPlayer.default.getState();
     if (state === TrackPlayer.State.Playing) {
       await TrackPlayer.default.pause();
-      set({ isPlaying: false });
+      set({ isPlaying: false, playbackStatus: 'paused' });
     } else {
       await TrackPlayer.default.play();
-      set({ isPlaying: true });
+      set({ isPlaying: true, playbackStatus: 'playing' });
     }
   },
 
@@ -197,23 +263,31 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   downloadCurrentTrack: async () => {
-    const { currentTrack } = get();
-    if (!currentTrack) return;
+    const { currentTrack, playbackStatus } = get();
+    if (!currentTrack || playbackStatus === 'unavailable') return;
 
     try {
-      console.log('Fetching stream URL for download...');
-      const response = await axios.get(`${API_BASE_URL}/stream/${currentTrack.id}`);
+      const streamQuery = [currentTrack.title, currentTrack.artist]
+        .filter(Boolean)
+        .map(s => String(s).trim())
+        .filter(s => s !== 'undefined' && s !== 'null')
+        .join(' ');
+
+      const query = encodeURIComponent(streamQuery);
+      const response = await axios.get(`${API_BASE_URL}/stream/${currentTrack.id}?query=${query}`);
       const streamUrl = response.data.url;
 
       if (!streamUrl) throw new Error('No stream URL');
 
       await DownloadManager.init();
       const localPath = await DownloadManager.downloadTrack(currentTrack, streamUrl);
-      console.log('Download complete:', localPath);
       alert('Download complete! Find it in your Music/WaveTune folder.');
     } catch (error) {
-      console.error('Download failed:', error);
-      alert('Download failed. Please try again.');
+      if (axios.isAxiosError(error)) {
+        alert(error.response?.data?.message || 'Download temporarily unavailable');
+      } else {
+        alert('Download failed. Please try again.');
+      }
     }
   },
 

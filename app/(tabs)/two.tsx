@@ -5,9 +5,7 @@ import { Search as SearchIcon, Mic, X } from 'lucide-react-native';
 import { Colors } from '@/constants/Colors';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import axios from 'axios';
-
-// Using local IP address for mobile compatibility
-const API_BASE_URL = 'http://192.168.1.109:5000/api';
+import { API_BASE_URL } from '@/constants/Config';
 
 export default function SearchScreen() {
   const [query, setQuery] = useState('');
@@ -104,12 +102,15 @@ export default function SearchScreen() {
 
       <FlatList
         data={results}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item, index) => item.id || `result-${index}`}
         renderItem={({ item }) => (
           <Pressable style={styles.resultItem} onPress={() => onPlaySong(item)}>
-            <Image source={{ uri: item.artwork }} style={styles.resultArtwork} />
+            <Image 
+              source={{ uri: item.artwork || item.image || 'https://via.placeholder.com/150' }} 
+              style={styles.resultArtwork} 
+            />
             <View style={styles.resultInfo}>
-              <Text style={styles.resultTitle} numberOfLines={1}>{item.title}</Text>
+              <Text style={styles.resultTitle} numberOfLines={1}>{item.title || item.name}</Text>
               <Text style={styles.resultArtist} numberOfLines={1}>{item.artist}</Text>
             </View>
           </Pressable>
